@@ -1,25 +1,26 @@
-# QuDDPM Lightweight Benchmark Sandbox
+# QuDDPM · 양자 상태 복원과 생성 비교
 
-> **QuDDPM/MSQuDDPM 아이디어를 바탕으로 한 본선 대비용 lightweight sandbox**  
-> 이 저장소는 논문 완전 재현이나 실제 양자 하드웨어 성능 검증을 목표로 하지 않는다. 목적은 Quantum DDPM 계열 문제를 대비하기 위해 forward diffusion, denoising, prior-based generation evaluation, metric calculation, resource comparison을 작은 규모에서 빠르게 실험하고, 각 방법의 장점과 한계를 구조적으로 비교하는 것이다.
+같은 모델이 잡음이 섞인 입력을 잘 복원하면 새로운 상태도 잘 생성할까요? PyTorch 시뮬레이션으로 두 실험을 분리하고, 모델의 파라미터 수와 계산 비용을 함께 비교했습니다.
 
----
+**대표 실행**은 6큐비트 상태 512개, 잡음 10단계, 시드 3개로 구성됩니다. 실제 양자 장치에서 측정한 수치는 없습니다.
 
-## Abstract
+| 질문 | 결과를 읽는 방법 |
+| --- | --- |
+| 입력 상태가 얼마나 복원됐는가 | 원본과 복원본의 fidelity를 비교합니다. |
+| 생성한 표본이 목표 분포를 따르는가 | 생성 표본의 MMD와 Wasserstein 거리를 비교합니다. |
+| 시간 단계별 모델을 따로 둘 가치가 있는가 | `independent_step_quddpm`과 시간 정보를 공유하는 모델의 파라미터 수를 대조합니다. |
 
-본 프로젝트는 Quantum Denoising Diffusion Probabilistic Model, QuDDPM 계열의 핵심 구성요소를 PyTorch 기반으로 단순화하여 구현한 연구형 사전 실험 플랫폼이다. 공개된 QuDDPM 계열 연구는 quantum state ensemble을 생성 대상으로 보고, forward process에서 target quantum data를 noise 또는 scrambled distribution으로 이동시키며, reverse process에서 parameterized model을 통해 target distribution을 복원하거나 생성하는 구조를 제안한다. 본 프로젝트는 이 아이디어를 본선 해커톤 대비용으로 축소하여, 작은 qubit 수에서 random-unitary forward, depolarizing-channel forward, denoising model, one-step generator comparator, metric evaluation, resource accounting을 비교한다.
+[실험 보고서](results_readme_twohour/report.md) · [모델별 집계](results_readme_twohour/summary_table.csv) · [실행 설정](results_readme_twohour/run_config.json) · [분포 비교 그림](results_readme_twohour/generation_quality_comparison.png)
 
-핵심 목표는 단일 모델의 우수성을 주장하는 것이 아니라, 다음 질문을 실험적으로 다루는 것이다.
+## 작은 실험부터 실행하기
 
-1. reconstruction 성능과 prior-based generation 성능은 어떻게 다르게 나타나는가?
-2. random-unitary forward와 depolarizing-channel forward를 비교할 때, noise 강도 차이를 어떻게 통제해야 하는가?
-3. temporal parameter sharing은 step-wise independent denoiser 대비 parameter growth를 얼마나 줄이는가?
-4. one-step generator comparator는 diffusion-style model과 어떤 품질-자원 trade-off를 보이는가?
-5. resource metric을 보고할 때 explicit unitary depth, channel application count, total reverse cost를 어떻게 분리해야 하는가?
+```sh
+python -m pip install -r requirements.txt
+python main.py --preset smoke --results-dir results_smoke
+python verify_results.py --results-dir results_smoke
+```
 
-대표 benchmark에서는 `quddpm_baseline`, `msquddpm`, `t_msquddpm`, `cnr`, `independent_step_quddpm`을 비교했다. 결과적으로 `quddpm_baseline`은 reconstruction fidelity에서 가장 높은 값을 보였지만, generation Wasserstein과 total estimated depth에서는 불리했다. `msquddpm`와 `t_msquddpm`는 baseline보다 낮은 generation Wasserstein을 보였고, independent-step baseline 대비 약 90% 수준의 parameter reduction을 보였다. `cnr`는 generation-only one-step comparator로서 가장 낮은 generation Wasserstein을 기록했다. 이러한 결과는 “특정 모델이 항상 우수하다”는 결론보다, **평가 목적에 따라 reconstruction, generation, parameter efficiency, resource cost를 분리해 해석해야 한다**는 점을 보여준다.
-
----
+`cnr`은 생성 비교용 모델입니다. 복원 지표가 없는 칸을 0점으로 계산하면 모델 비교가 왜곡됩니다. 모델별 설정과 전체 명령은 아래에 정리했습니다.
 
 ## Project Scope
 
@@ -483,9 +484,3 @@ verify.py         : 결과 검증
 - Kwun et al., Mixed-State Quantum Denoising Diffusion Probabilistic Model.
 - Zhang and Chen, Parameter-efficient Quantum Denoising Diffusion Probabilistic Models with temporal encoding.
 - Wang and Wu, Generation via Classical Noise Reuploading.
-
----
-
-## Application note
-
-이 프로젝트는 본선 세부 문제의 정답을 미리 구현한 것이 아니라, Quantum DDPM 계열 문제에 필요한 forward diffusion, denoising, generation evaluation, metric calculation, resource comparison을 팀 단위로 사전 연습하기 위한 PyTorch 기반 sandbox이다. Reconstruction metric과 generation metric을 분리하고, CNR comparator, independent-step baseline, match-corruption calibration, ancilla toy module을 포함함으로써, 단순 구현보다 공정 비교와 한계 인식을 중시하는 연구형 준비 과정을 지향한다.
