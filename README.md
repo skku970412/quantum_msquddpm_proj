@@ -1,18 +1,57 @@
-# QuDDPM · 양자 상태 복원과 생성 비교
+# QuDDPM · 양자 상태를 잘 복원하는 모델이 생성도 잘할까?
 
-같은 모델이 잡음이 섞인 입력을 잘 복원하면 새로운 상태도 잘 생성할까요? PyTorch 시뮬레이션으로 두 실험을 분리하고, 모델의 파라미터 수와 계산 비용을 함께 비교했습니다.
+잡음이 섞인 입력에서 원래 상태를 되찾는 **복원**과, 새로운 표본을 뽑아 목표 분포를 재현하는 **생성**을 나눠 평가했습니다. 6큐비트 시뮬레이션에서 복원 fidelity가 가장 높은 모델과 생성 분포의 차이가 가장 작은 모델은 서로 달랐습니다.
 
-**대표 실행**은 6큐비트 상태 512개, 잡음 10단계, 시드 3개로 구성됩니다. 실제 양자 장치에서 측정한 수치는 없습니다.
+[실험 보고서](results_readme_twohour/report.md) · [결과 CSV](results_readme_twohour/summary_table.csv) · [실험 설정](results_readme_twohour/run_config.json) · [결과 검증 코드](verify_results.py)
 
-| 질문 | 결과를 읽는 방법 |
-| --- | --- |
-| 입력 상태가 얼마나 복원됐는가 | 원본과 복원본의 fidelity를 비교합니다. |
-| 생성한 표본이 목표 분포를 따르는가 | 생성 표본의 MMD와 Wasserstein 거리를 비교합니다. |
-| 시간 단계별 모델을 따로 둘 가치가 있는가 | `independent_step_quddpm`과 시간 정보를 공유하는 모델의 파라미터 수를 대조합니다. |
+## 1. 실험 설계
 
-[실험 보고서](results_readme_twohour/report.md) · [모델별 집계](results_readme_twohour/summary_table.csv) · [실행 설정](results_readme_twohour/run_config.json) · [분포 비교 그림](results_readme_twohour/generation_quality_comparison.png)
+512개 상태로 구성된 데이터셋을 사용해 10단계 잡음, 깊이 2, 은닉 차원 96으로 모델을 학습했습니다. 각 설정을 400에포크씩 시드 0, 1, 2로 반복했습니다.
 
-## 작은 실험부터 실행하기
+| 질문 | 지표 | 읽는 법 |
+| --- | --- | --- |
+| 원본 상태를 얼마나 잘 되찾는가? | 복원 fidelity | 같은 입력에 대응하는 원본과 비교하며 높을수록 좋습니다. |
+| 생성한 표본이 목표 집합과 얼마나 비슷한가? | MMD와 Wasserstein 거리 | 두 표본 분포를 비교하며 낮을수록 좋습니다. |
+| 단계별로 모델을 따로 두는 비용은 얼마인가? | 학습 파라미터 수와 실행 시간 | 같은 잡음 단계 수에서 모델 구성을 바꾸어 비교합니다. |
+
+무작위 유니터리 변환과 탈분극 채널은 같은 단계 수에서도 상태를 다르게 훼손합니다. 비교 실험에서는 `match_corruption`을 켜서 잡음 강도를 맞췄습니다. 외부 잡음에서 바로 표본을 만드는 `cnr`에는 원본을 복원하는 단계가 없습니다.
+
+## 2. 복원과 생성 결과
+
+| 모델 | 복원 fidelity ↑ | 생성 MMD ↓ | 생성 Wasserstein ↓ |
+| --- | ---: | ---: | ---: |
+| `quddpm_baseline` | **0.2144** | 0.8850 | 0.8649 |
+| `msquddpm` | 0.1772 | 0.7416 | 0.8145 |
+| `t_msquddpm` | 0.1653 | 0.5769 | 0.8096 |
+| `independent_step_quddpm` | 0.1784 | 0.7695 | 0.8213 |
+| `cnr` | 해당 없음 | **0.0664** | **0.6421** |
+
+`t_msquddpm`은 `msquddpm`보다 복원 fidelity가 낮았지만 두 생성 거리도 함께 낮아졌습니다. 따라서 복원 성능만으로 생성 모델을 고르면 이 차이를 놓칠 수 있습니다.
+
+![모델별 생성 분포 비교](results_readme_twohour/generation_quality_comparison.png)
+
+## 3. 모델을 공유할 때의 비용
+
+매 단계에 독립적인 파라미터를 두면 8,012,960개가 필요했습니다. 시간 정보를 공유하는 `t_msquddpm`의 파라미터는 801,264개로 약 90% 적었습니다. 두 모델의 실행 시간은 각각 707.85초와 51.58초였습니다.
+
+<details>
+<summary>실행 시간, 추정 깊이, 최근접 fidelity까지 포함한 전체 표</summary>
+
+| 모델 | Reconstruction Fidelity ↑ | Generation MMD ↓ | Generation Wasserstein ↓ | Nearest Fidelity ↑ | Params ↓ | Total Depth ↓ | Runtime sec ↓ |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `cnr` | N/A | 0.0664 | 0.6421 | 0.4918 | 12,912 | 34 | 51.90 |
+| `independent_step_quddpm` | 0.1784 | 0.7695 | 0.8213 | 0.9041 | 8,012,960 | 340 | 707.85 |
+| `msquddpm` | 0.1772 | 0.7416 | 0.8145 | 0.8799 | 801,800 | 340 | 51.33 |
+| `quddpm_baseline` | 0.2144 | 0.8850 | 0.8649 | 0.6631 | 801,800 | 680 | 66.06 |
+| `t_msquddpm` | 0.1653 | 0.5769 | 0.8096 | 0.6452 | 801,264 | 340 | 51.58 |
+
+</details>
+
+[파라미터 효율](results_readme_twohour/parameter_efficiency.png) · [자원과 품질의 관계](results_readme_twohour/total_resource_tradeoff.png) · [모델 크기별 품질](results_readme_twohour/quality_vs_params.png) · [파라미터 감소율](results_readme_twohour/parameter_reduction_vs_quality.png)
+
+## 4. 재현 절차
+
+저장소 루트에서 새 Python 환경을 준비합니다. 아래 첫 실행은 작은 입력으로 결과 파일 생성과 검증 경로를 확인합니다.
 
 ```sh
 python -m pip install -r requirements.txt
@@ -20,95 +59,54 @@ python main.py --preset smoke --results-dir results_smoke
 python verify_results.py --results-dir results_smoke
 ```
 
-`cnr`은 생성 비교용 모델입니다. 복원 지표가 없는 칸을 0점으로 계산하면 모델 비교가 왜곡됩니다. 모델별 설정과 전체 명령은 아래에 정리했습니다.
+대표 실험은 Linux, Python 3.12.3, CUDA 12.9, NVIDIA A100 80GB 한 장에서 실행했습니다. 기존 수치를 보존하려면 출력 위치를 새로 지정하세요.
 
-## Project Scope
-
-이 프로젝트는 다음을 목표로 한다.
-
-- Quantum DDPM 계열 문제를 대비하기 위한 lightweight benchmark 구성
-- quantum state ensemble 생성과 forward corruption 과정 실험
-- denoising benchmark와 prior-based generation benchmark의 분리
-- fidelity, MMD, Wasserstein distance를 활용한 ensemble-level evaluation
-- random-unitary forward와 depolarizing-channel forward의 비교 공정성 점검
-- parameter sharing과 independent-step denoiser의 parameter-efficiency 비교
-- one-step generator comparator의 generation quality 및 resource profile 확인
-- 작은 규모의 ancilla post-selection concept demo 제공
-
-이 프로젝트는 다음을 목표로 하지 않는다.
-
-- QuDDPM, MSQuDDPM, TQuDDPM 논문 전체 재현
-- 실제 양자 하드웨어 실험 결과 주장
-- hardware-transpiled circuit resource count 제공
-- 특정 본선 문제의 정답 구현
-- CNR을 QuDDPM의 대체 모델로 주장
-- ancilla toy module을 full measurement-based QuDDPM 구현으로 주장
-
-따라서 본 저장소는 **논문 재현 코드가 아니라, 본선 대비용 연구형 sandbox**로 해석해야 한다.
-
----
-
-## Background and Motivation
-
-### DDPM and Generative Modeling
-
-Denoising Diffusion Probabilistic Model, DDPM은 데이터를 점진적으로 noise화하는 forward process와, 그 역과정을 학습하는 reverse process를 통해 복잡한 데이터 분포를 생성하는 모델이다. 고전 생성모델에서 diffusion model은 안정적인 학습과 고품질 생성 능력을 보여주었고, 이 아이디어는 quantum data distribution에도 확장될 수 있다.
-
-### QuDDPM
-
-QuDDPM 계열 접근은 quantum state ensemble을 생성 대상으로 삼는다. 일반적인 구조는 다음과 같다.
-
-```text
-target quantum state ensemble
-→ forward scrambling 또는 noise process
-→ noisy / scrambled ensemble
-→ trainable reverse denoising process
-→ generated 또는 reconstructed ensemble
+```sh
+python main.py --preset twohour_readme --results-dir results_local
+python verify_results.py --results-dir results_local
 ```
 
-QuDDPM류 방법의 핵심은 단일 quantum state를 맞추는 것이 아니라, state ensemble의 분포를 학습한다는 점이다. 따라서 단일 fidelity만으로는 충분하지 않으며, MMD나 Wasserstein distance와 같은 ensemble-level metric이 필요하다.
+<details>
+<summary>모델 선택과 잡음 강도 보정 실험</summary>
 
-### MSQuDDPM-style Idea
+### mini benchmark
 
-Random-unitary scrambling은 표현력 측면에서는 유용하지만, explicit circuit depth와 two-qubit gate cost를 증가시킬 수 있다. MSQuDDPM 계열 아이디어는 forward process를 depolarizing noise channel로 단순화하여, random-unitary gate sequence를 직접 쌓는 부담을 줄이는 방향을 제시한다. 본 프로젝트에서는 이를 `msquddpm`와 `t_msquddpm`의 depolarizing forward로 단순화해 실험한다.
+```bash
+python main.py --preset mini --models msquddpm t_msquddpm cnr --results-dir results_mini
+python verify_results.py --results-dir results_mini
+```
 
-### TQuDDPM-style Idea
+### match corruption smoke
 
-Diffusion step마다 독립적인 denoiser를 두면 parameter count와 optimizer burden이 증가한다. TQuDDPM 계열 아이디어는 temporal encoding 또는 parameter sharing을 통해 step-wise parameter growth를 줄이는 방향을 제시한다. 본 프로젝트에서는 `independent_step_quddpm`을 naive upper-cost baseline으로 두고, `t_msquddpm`와 비교하여 temporal sharing의 parameter-efficiency를 관찰한다.
+```bash
+python main.py --preset smoke --models quddpm_baseline msquddpm --match-corruption --results-dir results_match_smoke
+python verify_results.py --results-dir results_match_smoke
+```
 
-### Classical Noise Reuploading Comparator
+### parameter efficiency benchmark
 
-`cnr`는 QuDDPM의 대체 모델이 아니라, one-step generator comparator이다. Target-conditioned noisy input을 사용하지 않고 latent classical noise를 입력으로 받아 generated ensemble을 만든다. 이 비교군은 diffusion-style model과 one-step generator가 각각 어떤 품질-자원 trade-off를 갖는지 보기 위한 기준선이다.
+```bash
+python main.py --preset mini --models independent_step_quddpm t_msquddpm msquddpm --results-dir results_param_eff
+python verify_results.py --results-dir results_param_eff
+```
 
----
+### ancilla toy smoke
 
-## Research Questions
+```bash
+python main.py --preset smoke --models ancilla_toy --results-dir results_ancilla_smoke
+python verify_results.py --results-dir results_ancilla_smoke
+```
 
-본 프로젝트의 연구 질문은 다음과 같다.
+</details>
 
-### RQ1. How do reconstruction and generation differ?
+## 5. 구현과 해석 범위
 
-Denoising benchmark는 target state에서 noisy input을 만든 뒤 clean target을 복원한다. 반면 generation benchmark는 target input 없이 prior에서 시작하여 generated ensemble을 만들고, 이를 target test ensemble과 비교한다. 본 프로젝트는 두 평가를 의도적으로 분리한다.
+[데이터 생성](src/quddpm_lite/datasets.py) → [잡음 적용](src/quddpm_lite/noise.py) → [모델 학습](src/quddpm_lite/train.py) → [지표 계산](src/quddpm_lite/metrics.py) → [보고서 생성](src/quddpm_lite/report.py)
 
-### RQ2. Are random-unitary and depolarizing forwards compared fairly?
+PyTorch로 계산한 소규모 모의실험입니다. 보고된 깊이는 모델 구조에서 추정했으며, 실제 양자 장치에서 게이트를 배치하고 실행한 비용은 측정하지 않았습니다. 특히 `cnr`은 생성 전용이므로 복원 모델과 비교할 때 평가 항목을 맞춰야 합니다.
 
-두 forward process는 물리적으로 동일하지 않으며, corruption strength도 자동으로 같아지지 않는다. 본 프로젝트는 final target-noisy fidelity를 operational 기준으로 삼아 forward severity를 기록하고, `match_corruption` 옵션으로 비교 조건을 맞추는 calibration을 제공한다.
-
-### RQ3. Does temporal parameter sharing reduce parameter growth?
-
-`independent_step_quddpm`은 diffusion step마다 별도 denoiser를 갖는 naive baseline이다. `t_msquddpm`는 shared denoiser와 time conditioning을 사용한다. 두 모델의 parameter count와 quality metric을 비교하여 parameter-efficiency를 확인한다.
-
-### RQ4. Where does the one-step generator comparator sit?
-
-`cnr`는 generation-only one-step comparator이다. 이 모델은 reconstruction metric이 아니라 generation MMD, generation Wasserstein, nearest fidelity로 평가한다. 이를 통해 diffusion-style model과 one-step generator의 trade-off를 비교한다.
-
-### RQ5. How should resource metrics be separated and reported?
-
-Depolarizing channel의 physical cost를 explicit random-unitary depth와 동일시하면 안 된다. 따라서 본 프로젝트는 explicit unitary depth, total reverse depth, channel application count, trainable parameter count, runtime을 분리해 기록한다.
-
----
-
-## Methodology
+<details>
+<summary>모델별 수식과 지표 정의</summary>
 
 ### Overall Pipeline
 
@@ -144,13 +142,13 @@ quantum state ensemble 생성
 
 Depolarizing schedule은 두 가지를 지원한다.
 
-Single-beta mode:
+**Single-beta mode**
 
 ```text
 rho_t = (1 - beta_t) rho_0 + beta_t I / d
 ```
 
-Cumulative mode:
+**Cumulative mode**
 
 ```text
 alpha_bar_t = Π_s≤t (1 - beta_s)
@@ -184,14 +182,14 @@ rho_t = alpha_bar_t rho_0 + (1 - alpha_bar_t) I / d
 
 ### Metrics
 
-Reconstruction metric:
+**Reconstruction metric**
 
 - `reconstruction_fidelity`
 - `reconstruction_pure_state_fidelity`
 - `reconstruction_mmd`
 - `reconstruction_wasserstein`
 
-Generation metric:
+**Generation metric**
 
 - `generation_mmd`
 - `generation_wasserstein`
@@ -199,7 +197,7 @@ Generation metric:
 - `generation_prior_mode`
 - `generation_sampling_mode`
 
-Resource metric:
+**Resource metric**
 
 - `trainable_parameters`
 - `denoiser_depth_per_step`
@@ -210,274 +208,16 @@ Resource metric:
 - `total_estimated_two_qubit_gate_count`
 - `runtime_sec`
 
-Post-selection metric:
+**Post-selection metric**
 
 - `success_probability_mean`
 - `success_probability_std`
 - `post_selection_required`
 - `ancilla_qubits`
 
----
+</details>
 
-## Research Environment
-
-README 대표 benchmark와 figure는 아래 환경에서 생성했다.
-
-| Item | Value |
-|---|---|
-| OS | Linux 5.4.0-173-generic x86_64 |
-| Python | 3.12.3 |
-| PyTorch | 2.8.0a0+5228986c39.nv25.05 |
-| CUDA | 12.9 |
-| GPU | NVIDIA A100-SXM4-80GB |
-| GPU count | 1 |
-
-이 저장소는 CPU에서도 실행되지만, `twohour_readme` benchmark와 README figure는 위 GPU 환경에서 생성했다.
-
----
-
-## Representative Benchmark
-
-README용 대표 결과는 `twohour_readme` preset으로 생성했다.
-
-```bash
-python main.py --preset twohour_readme --results-dir results_readme_twohour
-```
-
-실험 조건은 다음과 같다.
-
-| 항목 | 값 |
-|---|---|
-| qubits | 6 |
-| dataset size | 512 |
-| noise steps | 10 |
-| depth | 2 |
-| hidden dim | 96 |
-| epochs | 400 |
-| seeds | 3 |
-| models | `quddpm_baseline`, `msquddpm`, `t_msquddpm`, `cnr`, `independent_step_quddpm` |
-| depolarizing mode | `single_beta` |
-| prior mode | `depolarized_random` |
-| generation sampling | `one_step` |
-| match corruption | enabled |
-
-### Result Summary
-
-| 모델 | Reconstruction Fidelity ↑ | Generation MMD ↓ | Generation Wasserstein ↓ | Nearest Fidelity ↑ | Params ↓ | Total Depth ↓ | Runtime sec ↓ |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| `cnr` | N/A | 0.0664 | 0.6421 | 0.4918 | 12,912 | 34 | 51.90 |
-| `independent_step_quddpm` | 0.1784 | 0.7695 | 0.8213 | 0.9041 | 8,012,960 | 340 | 707.85 |
-| `msquddpm` | 0.1772 | 0.7416 | 0.8145 | 0.8799 | 801,800 | 340 | 51.33 |
-| `quddpm_baseline` | 0.2144 | 0.8850 | 0.8649 | 0.6631 | 801,800 | 680 | 66.06 |
-| `t_msquddpm` | 0.1653 | 0.5769 | 0.8096 | 0.6452 | 801,264 | 340 | 51.58 |
-
-해석은 다음과 같다.
-
-1. `quddpm_baseline`은 reconstruction fidelity에서 가장 높은 값을 보였지만, generation Wasserstein과 total estimated depth에서는 불리했다.
-2. `msquddpm`와 `t_msquddpm`는 baseline보다 낮은 generation Wasserstein을 보였으며, total estimated depth도 baseline의 절반 수준이다.
-3. `t_msquddpm`는 `msquddpm`보다 reconstruction fidelity는 낮지만, generation MMD와 Wasserstein에서는 더 좋은 값을 보였다.
-4. `independent_step_quddpm`는 parameter count와 runtime이 매우 크며, 이 모델은 품질 우월성을 보이기보다 step-wise independent parameterization의 비용을 보여주는 reference이다.
-5. `cnr`는 generation-only comparator로서 가장 낮은 generation Wasserstein을 보였지만, QuDDPM 대체 모델이 아니라 one-step generator baseline으로 해석해야 한다.
-
-### Parameter efficiency
-
-`independent_step_quddpm` 대비 parameter reduction은 다음과 같다.
-
-| 모델 | Parameter Ratio vs Independent | Parameter Reduction |
-|---|---:|---:|
-| `cnr` | 0.0016 | 99.84% |
-| `msquddpm` | 0.1001 | 89.99% |
-| `quddpm_baseline` | 0.1001 | 89.99% |
-| `t_msquddpm` | 0.1000 | 90.00% |
-| `independent_step_quddpm` | 1.0000 | 0.00% |
-
-이 결과는 temporal/shared denoiser 계열이 step-wise independent denoiser 대비 optimizer burden을 크게 줄일 수 있음을 보여준다. 다만 이 결과는 lightweight benchmark 조건에서의 비교이며, 논문 전체 재현 결과로 해석하면 안 된다.
-
----
-
-## Figures
-
-대표 결과 폴더는 `results_readme_twohour/`이다.
-
-- Generation quality: `results_readme_twohour/generation_quality_comparison.png`
-- Total resource trade-off: `results_readme_twohour/total_resource_tradeoff.png`
-- Parameter efficiency: `results_readme_twohour/parameter_efficiency.png`
-- Quality vs parameters: `results_readme_twohour/quality_vs_params.png`
-- Parameter reduction vs quality: `results_readme_twohour/parameter_reduction_vs_quality.png`
-- Report: `results_readme_twohour/report.md`
-
-### Generation quality
-
-![Generation quality comparison](results_readme_twohour/generation_quality_comparison.png)
-
-이 그림은 generation Wasserstein 기준 비교다. `cnr`가 가장 낮은 값을 보이며 generation-only comparator로서는 가장 강하게 나타난다. `msquddpm`와 `t_msquddpm`는 `quddpm_baseline`보다 더 낮은 generation Wasserstein을 보여, generation benchmark에서는 shared depolarizing 계열이 baseline보다 유리한 위치를 갖는다.
-
-### Total resource trade-off
-
-![Total resource tradeoff](results_readme_twohour/total_resource_tradeoff.png)
-
-이 그림은 total estimated depth와 generation Wasserstein을 함께 본다. `quddpm_baseline`은 depth가 가장 크고 generation metric도 불리하다. `msquddpm`와 `t_msquddpm`는 더 낮은 depth 구간에서 더 나은 generation metric을 보여, 비용-품질 trade-off가 더 좋은 쪽에 위치한다. `cnr`는 one-step comparator이므로 depth가 매우 낮은 별도 위치를 형성한다.
-
-### Parameter efficiency
-
-![Parameter efficiency](results_readme_twohour/parameter_efficiency.png)
-
-이 그림은 `independent_step_quddpm` 대비 shared 계열의 parameter 절감을 직관적으로 보여준다. `independent_step_quddpm`는 약 8.0M parameters를 가지는 반면, `msquddpm`와 `t_msquddpm`는 약 0.8M 수준이다. 따라서 temporal/shared denoiser 계열이 step-wise independent parameterization보다 훨씬 작은 optimizer burden으로 동작함을 확인할 수 있다.
-
-### Quality vs parameters
-
-![Quality vs parameters](results_readme_twohour/quality_vs_params.png)
-
-이 그림은 reconstruction fidelity와 parameter 수를 함께 본다. `quddpm_baseline`은 reconstruction fidelity가 가장 높지만, 그 자체가 generation quality 우위를 보장하지는 않는다. `independent_step_quddpm`는 훨씬 많은 parameters를 사용하지만 reconstruction fidelity가 baseline을 크게 넘지 못한다는 점에서, parameter 증가가 곧바로 품질 우월성으로 이어지지 않음을 보여준다.
-
-### Parameter reduction vs quality
-
-![Parameter reduction vs quality](results_readme_twohour/parameter_reduction_vs_quality.png)
-
-이 그림은 independent baseline 대비 parameter reduction과 quality 변화를 함께 보여준다. `msquddpm`와 `t_msquddpm`는 약 90% parameter reduction을 달성하면서 품질 저하를 크게 늘리지 않았다. 특히 `t_msquddpm`는 reconstruction fidelity는 다소 낮지만 generation metric에서는 경쟁력 있는 값을 보이며, parameter-efficient shared denoiser의 실용적 의미를 드러낸다.
-
-### Full report
-
-[report.md](results_readme_twohour/report.md)
-
----
-
-## Reproducibility
-
-### Installation
-
-```bash
-pip install -r requirements.txt
-```
-
-CUDA가 있으면 GPU를 사용하고, 없으면 CPU에서 실행된다.
-
-### Quick smoke test
-
-```bash
-python main.py --preset smoke --results-dir results_smoke
-python verify_results.py --results-dir results_smoke
-```
-
-### mini benchmark
-
-```bash
-python main.py --preset mini --models msquddpm t_msquddpm cnr --results-dir results_mini
-python verify_results.py --results-dir results_mini
-```
-
-### match corruption smoke
-
-```bash
-python main.py --preset smoke --models quddpm_baseline msquddpm --match-corruption --results-dir results_match_smoke
-python verify_results.py --results-dir results_match_smoke
-```
-
-### parameter efficiency benchmark
-
-```bash
-python main.py --preset mini --models independent_step_quddpm t_msquddpm msquddpm --results-dir results_param_eff
-python verify_results.py --results-dir results_param_eff
-```
-
-### ancilla toy smoke
-
-```bash
-python main.py --preset smoke --models ancilla_toy --results-dir results_ancilla_smoke
-python verify_results.py --results-dir results_ancilla_smoke
-```
-
-### Report generation
-
-```bash
-python -m quddpm_lite.report --results-dir results_readme_twohour --out results_readme_twohour/report.md
-```
-
----
-
-## Repository layout
-
-```text
-config.py         : preset과 실험 설정
-cli.py            : command-line arguments
-main.py           : benchmark entry point
-datasets.py       : quantum state ensemble 생성
-noise.py          : depolarizing schedule, corruption calibration
-random_unitary.py : random-unitary forward process
-models.py         : denoiser, CNR, independent-step, ancilla toy models
-train.py          : reconstruction / generation training and evaluation
-metrics.py        : fidelity, MMD, Wasserstein, resource metrics
-experiments.py    : benchmark 실행과 summary 생성
-visualize.py      : 결과 plot 생성
-report.py         : markdown report 생성
-verify.py         : 결과 검증
-```
-
----
-
-## Discussion
-
-본 프로젝트의 핵심은 단순 성능 수치가 아니라, 비교 설계의 타당성이다. QuDDPM 계열 모델을 비교할 때 reconstruction fidelity만 보면 baseline이 유리해 보일 수 있다. 그러나 prior-based generation metric, total resource metric, parameter count, corruption severity를 함께 보면 다른 결론이 나온다. 본 저장소는 이러한 다중 관점 평가를 작은 규모에서 실험하기 위해 설계되었다.
-
-특히 `match_corruption`은 중요한 기능이다. Random-unitary forward와 depolarizing forward는 서로 다른 물리적 process이므로, final target-noisy fidelity를 기준으로 operational severity를 맞추는 것은 완벽한 물리적 동일성을 의미하지 않는다. 그러나 baseline이 noise 강도 차이 때문에 과도하게 불리해지는 것을 막고, finite benchmark에서 비교 공정성을 높이는 데 유용하다.
-
-또한 `independent_step_quddpm`은 성능을 높이기 위한 모델이라기보다, step-wise independent parameterization이 얼마나 비싼지 보여주는 비용 기준점이다. 이 기준점이 있어야 `t_msquddpm`와 같은 temporal/shared denoiser의 parameter-efficiency를 해석할 수 있다.
-
-`cnr`는 가장 낮은 generation Wasserstein을 보였지만, 이를 QuDDPM 대체 모델이라고 해석하면 안 된다. 이 모델은 target-conditioned denoising이나 reverse diffusion chain을 사용하지 않는 one-step generator comparator이다. 따라서 CNR의 의미는 “diffusion-style model이 아니어도 generation-only setting에서는 강한 비교군이 될 수 있다”는 데 있다.
-
----
-
-## Conclusion
-
-본 프로젝트는 QuDDPM 계열 문제를 본선 대비용으로 축소해 실험할 수 있는 연구형 sandbox로서는 충분히 의미 있는 상태다. 현재 benchmark 기준으로 `quddpm_baseline`은 reconstruction fidelity에서 강점을 보였고, `msquddpm`와 `t_msquddpm`는 generation/resource trade-off에서 더 좋은 위치를 보였으며, `cnr`는 generation-only comparator로서 가장 낮은 generation Wasserstein을 기록했다. 또한 `independent_step_quddpm`는 parameter-efficiency 해석을 위한 비용 기준점 역할을 분명히 수행했다. 따라서 이 저장소는 단일 우승 모델을 주장하기보다, generation, reconstruction, fairness calibration, parameter efficiency, resource cost를 분리해 비교하는 준비된 연구형 benchmark로 제시하는 것이 가장 적절하다.
-
----
-
-## Limitations and Threats to Validity
-
-본 프로젝트의 결과를 해석할 때 다음 한계를 고려해야 한다.
-
-1. **논문 완전 재현 아님**  
-   이 저장소는 QuDDPM, MSQuDDPM, TQuDDPM 논문 전체를 재현하지 않는다. 핵심 아이디어를 본선 대비용으로 단순화한 sandbox이다.
-
-2. **Small-scale benchmark**  
-   대표 실험은 6 qubit, 512 samples, 단일 noise-step/depth 조건을 중심으로 한다. 더 큰 qubit 수나 더 복잡한 dataset에서는 결과가 달라질 수 있다.
-
-3. **Heuristic resource metric**  
-   total estimated depth와 two-qubit gate count는 hardware-transpiled circuit count가 아니다. 실제 장비 topology, compiler, gate set에 따라 resource cost는 달라질 수 있다.
-
-4. **Depolarizing channel cost 해석 주의**  
-   Depolarizing forward는 explicit unitary depth를 줄이는 surrogate로 사용되지만, physical implementation cost가 0이라는 뜻은 아니다. 따라서 `channel_application_count`를 별도 기록한다.
-
-5. **Match corruption은 operational calibration**  
-   `match_corruption`은 final target-noisy fidelity를 맞추는 기능이지, random-unitary와 depolarizing process가 물리적으로 동일함을 보장하지 않는다.
-
-6. **Generation sampler의 단순화**  
-   현재 prior-based generation은 lightweight surrogate이며, 논문 수준의 exact reverse Markov sampler가 아니다.
-
-7. **CNR의 해석 범위**  
-   `cnr`는 QuDDPM 대체 모델이 아니라 one-step generation comparator이다. Reconstruction metric이 없거나 NaN으로 기록될 수 있다.
-
-8. **Ancilla toy의 제한**  
-   `ancilla_toy`는 small pure-state setting에서 data+ancilla post-selection 구조를 보여주는 concept demo이다. Full measurement-based QuDDPM reverse process가 아니다.
-
----
-
-## Future Work
-
-1. Qiskit 또는 PennyLane 기반 transpiled circuit resource count 추가
-2. QuDDPM 공식 코드의 circle/cluster benchmark와의 구조적 비교
-3. TFIM, GHZ-like, Bell-cluster 등 더 양자적인 dataset 확장
-4. Iterative reverse sampling의 안정성 개선
-5. Ancilla measurement module의 density-matrix setting 확장
-6. Multiple noise-step/depth grid에서 더 큰 ablation 수행
-7. Hardware noise model과 coupling map을 반영한 resource-aware benchmark 추가
-8. Wasserstein 계산의 scalability 개선
-9. 논문 공식 metric과 본 프로젝트 metric의 차이 정량화
-
----
-
-## References
+## 참고 문헌
 
 - Ho et al., Denoising Diffusion Probabilistic Models.
 - Zhang et al., Generative quantum machine learning via denoising diffusion probabilistic models.
